@@ -223,8 +223,8 @@ class WorkerTests(unittest.TestCase):
 
 
 class DeploymentVerificationTests(unittest.TestCase):
-    def snapshots(self, wrong_target=None):
-        targets = ["server", "client", "unauthorized"]
+    def snapshots(self, wrong_target=None, targets=None):
+        targets = targets or ["server", "client", "unauthorized"]
         deployments, replicasets, pods = {}, [], []
         for target in targets:
             image = REPO + "@" + (BAD if target == wrong_target else SAFE)
@@ -251,6 +251,16 @@ class DeploymentVerificationTests(unittest.TestCase):
             ["server", "client", "unauthorized"], {}, self.snapshots(), timeout=0)
         self.assertEqual("VERIFIED", result["status"])
         self.assertEqual(3, len(result["deployments"]))
+        self.assertNotIn("SECRET_SENTINEL", json.dumps(result))
+        for item in result["deployments"]:
+            self.assertEqual(item["pods"][0]["spec_image"], REPO + "@" + SAFE)
+            self.assertTrue(item["pods"][0]["runtime_image_id"].endswith(SAFE))
+
+    def test_separate_nginx_deployment_uses_same_runtime_verification(self):
+        result = verify_live_deployments("team4-eks", "demo", REPO + "@" + SAFE,
+            ["nginx-demo"], {}, self.snapshots(targets=["nginx-demo"]), timeout=0)
+        self.assertEqual("VERIFIED", result["status"])
+        self.assertEqual(result["deployments"][0]["deployment"], "nginx-demo")
         self.assertNotIn("SECRET_SENTINEL", json.dumps(result))
 
     def test_one_wrong_runtime_digest_prevents_success(self):

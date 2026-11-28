@@ -12,7 +12,7 @@ jobs:
     environment: aws-demo
     # Runner must reach the restricted EKS API; hosted-runner IP ranges are not allowlisted.
     runs-on: [self-hosted, linux, x64, team4-deploy]
-    timeout-minutes: 40
+    timeout-minutes: 60
     permissions:
       contents: read
       id-token: write
@@ -22,10 +22,27 @@ jobs:
       ECR_REPOSITORY: ${{ vars.ECR_REPOSITORY }}
       EKS_CLUSTER: team4-eks
       COSIGN_IDENTITY: https://github.com/realthoroughbred/capstone_1/.github/workflows/deploy.yml@refs/heads/main
+      DEMO_RUN_DIR: evidence/nginx-demo-${{ github.run_id }}-${{ github.run_attempt }}
+      DEMO_BUILD_ID: ${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: aws-actions/configure-aws-credentials@4a1596c86fd706dc0521e32f0121ad1a6d1adb74 # v6
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ap-northeast-2
+          allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
+      - name: Verify AWS identity and EKS access before builds
+        run: |
+          mkdir -p evidence/preflight
+          aws sts get-caller-identity > evidence/preflight/identity.json
+          test "$(aws sts get-caller-identity --query Account --output text)" = "$EXPECTED_ACCOUNT_ID"
+          aws eks describe-cluster --name "$EKS_CLUSTER" --region "$AWS_REGION" --query 'cluster.{name:name,status:status,version:version,arn:arn}' > evidence/preflight/cluster.json
+          test "$(aws eks describe-cluster --name "$EKS_CLUSTER" --query cluster.status --output text)" = ACTIVE
+          aws eks update-kubeconfig --name "$EKS_CLUSTER" --region "$AWS_REGION" --alias team4-eks
+          kubectl --context team4-eks --request-timeout=20s get namespace demo
+          kubectl --context team4-eks -n demo auth can-i patch deployments | grep -Fx yes
       - name: Prepare Python without sudo
         run: |
           python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), "Python 3.12 required"'
@@ -39,6 +56,10 @@ jobs:
       - run: bash scripts/ci-check.sh
       - run: bash scripts/install-security-tools.sh
       - run: bash scripts/image-security.sh
+      - name: Build and scan Nginx A and B against one official baseline
+        id: nginx_scan
+        run: bash scripts/nginx-ab-demo.sh
+      # Refresh short-lived OIDC credentials after potentially long local scans.
       - uses: aws-actions/configure-aws-credentials@4a1596c86fd706dc0521e32f0121ad1a6d1adb74 # v6
         with:
           role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
@@ -46,6 +67,33 @@ jobs:
           allowed-account-ids: ${{ vars.AWS_ACCOUNT_ID }}
       - run: bash scripts/publish-signed-image.sh "${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - run: bash scripts/deploy-verified-image.sh
+      - name: Publish and sign the exact passing Nginx B archive
+        id: nginx_publish
+        env:
+          IMAGE_PROFILE: nginx
+        run: |
+          export EVIDENCE_DIR="$DEMO_RUN_DIR/B" PUBLISH_DIR="$DEMO_RUN_DIR/publication"
+          export NGINX_BASELINE="$DEMO_RUN_DIR/baseline/baseline.json"
+          bash scripts/publish-signed-image.sh "nginx-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+      - name: Deploy Nginx B and verify running Pod digest and HTTP
+        id: nginx_deploy
+        env:
+          IMAGE_PROFILE: nginx
+        run: |
+          export EVIDENCE_DIR="$DEMO_RUN_DIR/B" PUBLISH_DIR="$DEMO_RUN_DIR/publication"
+          export NGINX_BASELINE="$DEMO_RUN_DIR/baseline/baseline.json"
+          bash scripts/deploy-verified-image.sh
+      - name: Record scan, signature and actual EKS outcomes separately
+        if: always()
+        env:
+          NGINX_SCAN_OUTCOME: ${{ steps.nginx_scan.outcome }}
+          NGINX_PUBLISH_OUTCOME: ${{ steps.nginx_publish.outcome }}
+          NGINX_DEPLOY_OUTCOME: ${{ steps.nginx_deploy.outcome }}
+        run: |
+          python3 scripts/nginx-demo-status.py "$DEMO_RUN_DIR" \
+            --scan "${NGINX_SCAN_OUTCOME:-not_run}" \
+            --publish "${NGINX_PUBLISH_OUTCOME:-not_run}" \
+            --deploy "${NGINX_DEPLOY_OUTCOME:-not_run}"
       - name: Diagnostics
         if: failure()
         run: |
@@ -55,6 +103,14 @@ jobs:
         with:
           name: deployment-evidence
           path: |
+            evidence/preflight/*.json
+            evidence/nginx-demo-*/**/*.json
+            evidence/nginx-demo-*/**/*.txt
+            evidence/nginx-demo-*/**/*.log
+            evidence/nginx-demo-*/**/*.md
+            evidence/nginx-demo-*/**/*.html
+            evidence/nginx-demo-*/**/*.sha256
+            evidence/nginx-demo-*/**/*.csv
             evidence/image/*.json
             evidence/image/*.txt
             evidence/deployment*.txt

@@ -6,7 +6,7 @@ import time
 from datetime import datetime, timezone
 
 from .common import digest, require
-from .inspector_worker import execute, verify_running_pods
+from .inspector_worker import execute, owned_pods, verify_running_pods
 
 
 def verify_live_deployments(context, namespace, image, targets, env, run=execute,
@@ -34,9 +34,16 @@ def verify_live_deployments(context, namespace, image, targets, env, run=execute
                 require(metadata.get("name") == target and metadata.get("namespace") == namespace,
                         "deployment_target_mismatch")
                 count = verify_running_pods(deployment, replicasets, pods, "test", image, after=True)
+                runtime = []
+                for pod in owned_pods(deployment, replicasets, pods):
+                    spec = next(c for c in pod["spec"]["containers"] if c["name"] == "test")
+                    status = next(c for c in pod["status"]["containerStatuses"] if c["name"] == "test")
+                    runtime.append({"pod": pod["metadata"]["name"], "uid": pod["metadata"]["uid"],
+                                    "spec_image": spec["image"], "runtime_image_id": status["imageID"],
+                                    "ready": status["ready"]})
                 verified.append({"deployment": target, "uid": metadata["uid"],
                                  "generation": metadata["generation"], "ready_replicas": count,
-                                 "verified_image": image})
+                                 "verified_image": image, "pods": runtime})
             return {"status": "VERIFIED", "verification": "PASS", "evidence_kind": "KUBERNETES_API_OBSERVATION",
                     "context": context, "namespace": namespace, "deployments": verified,
                     "observed_at": datetime.now(timezone.utc).isoformat()}

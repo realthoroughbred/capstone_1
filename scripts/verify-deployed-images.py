@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Confirm expected runtime digests for the three existing demo Deployments."""
+"""Confirm expected runtime digests for existing or explicitly named demo Deployments."""
 
 import argparse
 import json
@@ -16,11 +16,12 @@ def main():
     parser.add_argument("--context", required=True)
     parser.add_argument("--namespace", default="demo")
     parser.add_argument("--image", required=True)
+    parser.add_argument("--deployments", nargs="+", default=["server", "client", "unauthorized"])
     parser.add_argument("--timeout-seconds", type=int, default=60)
     parser.add_argument("--evidence", default="evidence/deployment-runtime.json")
     args = parser.parse_args()
     result = verify_live_deployments(args.context, args.namespace, args.image,
-        ["server", "client", "unauthorized"], dict(os.environ), timeout=args.timeout_seconds)
+        args.deployments, dict(os.environ), timeout=args.timeout_seconds)
     destination = Path(args.evidence)
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")

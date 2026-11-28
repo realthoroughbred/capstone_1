@@ -6,5 +6,6 @@
 *.yml text eol=lf
 *.json text eol=lf
 *.template text eol=lf
+*.html text eol=lf
 *.lock.hcl text eol=lf
 Dockerfile text eol=lf
